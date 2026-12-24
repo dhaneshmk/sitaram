@@ -858,6 +858,12 @@ function findAll(wb, names, prefer) {
     for (let r = 0; r < g.length; r++) { const row = g[r] || []; for (let c = 0; c < row.length; c++) if (names.every((n, k) => S_(row[c + k]) === n)) return { g, r, c, sn }; } }
   return null;
 }
+function readTable(h) { // rows under a header as objects keyed by header text
+  const out = []; if (!h) return out; const hdr = (h.g[h.r] || []).map(S_);
+  for (let r = h.r + 1; r < h.g.length; r++) { const row = h.g[r] || []; if (S_(row[h.c]) === '') break; const o = {}; hdr.forEach((k, i) => { if (k && i >= h.c && o[k] === undefined) o[k] = row[i]; }); out.push(o); }
+  return out;
+}
+const pick = (o, ...ks) => { for (const k of ks) if (o[k] !== undefined && o[k] !== null && o[k] !== '') return o[k]; return null; };
 function readBlock(h, ncols, keyOffset = 0) { // rows under a header until the key column is empty
   const out = []; if (!h) return out;
   for (let r = h.r + 1; r < h.g.length; r++) { const row = h.g[r] || []; if (S_(row[h.c + keyOffset]) === '') break; out.push(Array.from({ length: ncols }, (_, k) => row[h.c + k])); }
@@ -868,14 +874,17 @@ async function importWorkbook(file) {
   const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
   const W = blank();
   // numbers (label → value next to it)
-  const label = (l) => { for (const sn of wb.SheetNames) { const g = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: null }); for (const row of g) { const i = (row || []).findIndex((x) => S_(x) === l); if (i >= 0) { for (let k = i + 1; k < row.length; k++) if (row[k] !== null && row[k] !== '') return row[k]; } } } return null; };
-  W.savings = +label('Protected savings (kept aside)') || 0; W.goalName = S_(label('My big goal')); W.goal = +label('Goal amount') || 0;
-  W.income = +label('Monthly income') || 0; W.burn = +label('I plan to spend per month') || 0; W.defaultAcct = S_(label('I usually pay from'));
+  const label1 = (l) => { for (const sn of wb.SheetNames) { const g = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: null }); for (const row of g) { const i = (row || []).findIndex((x) => S_(x) === l); if (i >= 0) { for (let k = i + 1; k < row.length; k++) if (row[k] !== null && row[k] !== '') return row[k]; } } } return null; };
+  const label = (...ls) => { for (const l of ls) { const v = label1(l); if (v !== null && v !== '') return v; } return null; };
+  W.savings = +label('Protected savings (kept aside)', 'Protected savings (€)', 'Protected savings') || 0; W.goalName = S_(label('My big goal', 'Big goal')); W.goal = +label('Goal amount', 'Goal amount (€)') || 0;
+  W.income = +label('Monthly income', 'Monthly income (€)') || 0; W.burn = +label('I plan to spend per month', 'I plan to spend per month (€)') || 0; W.defaultAcct = S_(label('I usually pay from', 'Usually pay from'));
   W.saved = +label('Saved by letting go') || 0; W.letGo = +label('Things let go') || 0;
   // categories
   readBlock(findAll(wb, ['Category', 'Usually'], 'Settings'), 2).forEach(([n, u]) => W.cats.push({ name: S_(n), usually: S_(u) || 'need', subs: [] }));
   readBlock(findAll(wb, ['Category', 'Subcategory', 'Type'], 'Settings'), 3).forEach(([c, s, t]) => { c = S_(c); let cat = W.cats.find((x) => x.name === c); if (!cat) { cat = { name: c, usually: S_(t) || 'need', subs: [] }; W.cats.push(cat); } if (S_(s)) cat.subs.push({ name: S_(s), type: S_(t) || cat.usually }); });
-  const accs = readBlock(findAll(wb, ['Account'], 'Settings'), 1).map(([a]) => S_(a)).filter((a) => a && a !== 'Right now');
+  let ha = findAll(wb, ['Account'], 'Settings'); if (!ha || !['Settings', 'Setup'].includes(ha.sn)) ha = findAll(wb, ['Accounts'], 'Setup');
+  if (ha && !['Settings', 'Setup'].includes(ha.sn)) ha = null;
+  const accs = readBlock(ha, 1).map(([a]) => S_(a)).filter((a) => a && !/^(total|right now)$/i.test(a));
   if (accs.length) W.accounts = accs;
   // payments
   let h = findAll(wb, ['Date', 'Item / shop', 'Category'], 'Expenses') || findAll(wb, ['Date', 'Item', 'Category'], 'Expenses');
@@ -896,9 +905,11 @@ async function importWorkbook(file) {
   if (h) { const hh = h.g[h.r].map(S_); const ac = W.accounts.map((a) => [a, hh.indexOf(a)]).filter(([, i]) => i >= 0);
     for (let r = h.r + 1; r < h.g.length; r++) { const d = serial2iso(h.g[r]?.[h.c]); if (!d) break; const v = {}; ac.forEach(([a, i]) => v[a] = +(h.g[r][i] || 0)); W.balances.push({ date: d, v }); } }
   // inventory
-  readBlock(findAll(wb, ['Item', 'Category', 'Subcategory', 'Where', 'Kind', 'Have']), 10).forEach((x) => W.inv.push({ id: uid() + W.inv.length, name: S_(x[0]), cat: S_(x[1]), sub: S_(x[2]), loc: S_(x[3]), kind: S_(x[4]) || 'consumable', have: +x[5] || 0, unit: S_(x[6]) || 'pcs', buyAt: x[7] === null ? '' : +x[7], enough: x[8] === null ? '' : +x[8], price: x[9] === null ? '' : +x[9], notes: '' }));
-  { const hi = findAll(wb, ['Item', 'Category', 'Subcategory', 'Where', 'Kind', 'Have']); if (hi) { const hh = hi.g[hi.r].map(S_); const nc = hh.indexOf('Notes'); if (nc >= 0) W.inv.forEach((it, k) => { it.notes = S_(hi.g[hi.r + 1 + k]?.[nc]); }); } }
-  readBlock(findAll(wb, ['Name', 'Amount', 'Every', 'Next date', 'Status']), 6).forEach((x) => W.ren.push({ id: uid() + W.ren.length, name: S_(x[0]), amt: x[1] === null ? '' : +x[1], every: S_(x[2]) || 'Monthly', next: serial2iso(x[3]) || '', status: S_(x[4]) || 'Active', note: S_(x[5]) }));
+  const invH = findAll(wb, ['Item', 'Category', 'Subcategory', 'Where', 'Kind', 'Have']) || findAll(wb, ['Item', 'Category', 'Subcategory', 'Where', 'Type', 'Have']);
+  const numOr = (v) => v === null || v === undefined || v === '' ? '' : +v;
+  readTable(invH).forEach((o) => W.inv.push({ id: uid() + W.inv.length, name: S_(o['Item']), cat: S_(o['Category']), sub: S_(o['Subcategory']), loc: S_(o['Where']), kind: S_(pick(o, 'Kind', 'Type')) || 'consumable',
+    have: +o['Have'] || 0, unit: S_(o['Unit']) || 'pcs', buyAt: numOr(o['Buy at']), enough: numOr(o['Enough']), price: numOr(pick(o, '€ per unit', '€ / unit')), notes: S_(o['Notes']) }));
+  readTable(findAll(wb, ['Name', 'Amount', 'Every', 'Next date'])).forEach((o) => W.ren.push({ id: uid() + W.ren.length, name: S_(o['Name']), amt: numOr(o['Amount']), every: S_(o['Every']) || 'Monthly', next: serial2iso(o['Next date']) || '', status: S_(o['Status']) || 'Active', note: S_(o['Note']) }));
   readBlock(findAll(wb, ['Item', 'Price', 'Why I want it', 'Added']), 4).forEach((x) => W.wait.push({ id: uid() + W.wait.length, name: S_(x[0]), price: x[1] === null ? '' : +x[1], why: S_(x[2]), added: serial2iso(x[3]) || today() }));
   { const hp = findAll(wb, ['Date', 'Start', 'End', 'What']); if (hp) { const hh = hp.g[hp.r].map(S_); const col = (n) => hh.indexOf(n);
     for (let r = hp.r + 1; r < hp.g.length; r++) { const row = hp.g[r] || []; const what = S_(row[col('What')]); if (!what) { if (!S_(row[hp.c])) break; else continue; }

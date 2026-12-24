@@ -1,5 +1,5 @@
 // SitaRam offline cache. Only the app's own files are cached; your data lives in this phone's storage.
-const CACHE = 'sitaram-v2';
+const CACHE = 'sitaram-v3';
 const FILES = ['./', './index.html', './manifest.webmanifest', './xlsx.mini.min.js', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
